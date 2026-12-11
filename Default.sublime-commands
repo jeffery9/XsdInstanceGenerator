@@ -1,0 +1,35 @@
+[
+    {
+        "caption": "XSD: Generate Sample Target XML (From Root)",
+        "command": "xsd_generate_sample_xml"
+    },
+    {
+        "caption": "XSD: Add Selected Element to Sample XML",
+        "command": "xsd_add_element_to_sample_xml"
+    },
+    {
+        "caption": "XSD: Copy XML XPath for Selected Element",
+        "command": "xsd_get_xpath"
+    },
+    {
+        "caption": "XSD: Generate XML Required Tree (For Selection)",
+        "command": "xsd_instance_generator",
+        "args": {
+            "mode": "required-only"
+        }
+    },
+    {
+        "caption": "XSD: Generate XML Fragment (For Selection)",
+        "command": "xsd_instance_generator",
+        "args": {
+            "mode": "fragment"
+        }
+    },
+    {
+        "caption": "XSD: Generate XML Full Tree",
+        "command": "xsd_instance_generator",
+        "args": {
+            "mode": "full"
+        }
+    }
+]
