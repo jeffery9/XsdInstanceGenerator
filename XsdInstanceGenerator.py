@@ -389,7 +389,7 @@ class XsdContext:
 # ============================================================
 
 class XsdTreeBuilder:
-    MAX_DEPTH = 12
+    MAX_DEPTH = 20
     MAX_OCCURS = 3
 
     def __init__(self, ctx, mode="required-only"):
@@ -406,6 +406,8 @@ class XsdTreeBuilder:
         self.active_keys = set()
         self.target_keys = set()
         xml_root = self._build_element(root_node, depth=0, visited=set(), is_target_subtree=False)
+        if xml_root is None:
+            return None
 
         raw = ET.tostring(xml_root, encoding="unicode")
         pretty = minidom.parseString(raw).toprettyxml(indent="  ")
@@ -435,12 +437,16 @@ class XsdTreeBuilder:
         if self.mode == "fragment":
             fragments = []
             for t in targets:
-                fragments.append(self._build_element(t, depth=0, visited=set(), is_target_subtree=True))
+                frag = self._build_element(t, depth=0, visited=set(), is_target_subtree=True)
+                if frag is not None:
+                    fragments.append(frag)
             merged = self._merge(fragments)
         else:
             fragments = []
             for r in roots:
-                fragments.append(self._build_element(r, depth=0, visited=set(), is_target_subtree=False))
+                frag = self._build_element(r, depth=0, visited=set(), is_target_subtree=False)
+                if frag is not None:
+                    fragments.append(frag)
             merged = self._merge(fragments)
 
         # Inject Target XPath comment at the top
@@ -482,9 +488,7 @@ class XsdTreeBuilder:
     def _build_element(self, node, depth, visited, is_target_subtree=False):
         is_active = self._is_active(node)
         if depth > self.MAX_DEPTH and not is_active:
-            x = ET.Element("MaxDepth")
-            x.text = "..."
-            return x
+            return None
 
         if tag(node) != "element":
             x = ET.Element("Value")
@@ -498,7 +502,7 @@ class XsdTreeBuilder:
                 x = ET.Element(ref_name)
                 x.text = "recursive"
                 return x
-            return self._build_element(self.ctx.global_elements[ref_name], depth + 1, visited | {key}, is_target_subtree)
+            return self._build_element(self.ctx.global_elements[ref_name], depth, visited | {key}, is_target_subtree)
 
         name = node.get("name") or ref_name or "Element"
         el = ET.Element(name)
@@ -514,7 +518,7 @@ class XsdTreeBuilder:
             if sc is not None:
                 el.text = self.ctx.get_sample_value(node)
                 return el
-            self._process_complex(el, ct, depth + 1, visited, is_target_subtree)
+            self._process_complex(el, ct, depth, visited, is_target_subtree)
             return el
 
         st = find_child_by_tag(node, ("simpleType",))
@@ -535,7 +539,7 @@ class XsdTreeBuilder:
                     if sc is not None:
                         el.text = self.ctx.get_sample_value(node)
                         return el
-                    self._process_complex(el, type_node, depth + 1, visited | {key}, is_target_subtree)
+                    self._process_complex(el, type_node, depth, visited | {key}, is_target_subtree)
                     return el
 
         el.text = self.ctx.get_sample_value(node)
@@ -546,7 +550,7 @@ class XsdTreeBuilder:
         if ext is not None:
             base = local(ext.get("base"))
             if base in self.ctx.global_types:
-                self._process_complex(parent, self.ctx.global_types[base], depth + 1, visited, is_target_subtree)
+                self._process_complex(parent, self.ctx.global_types[base], depth, visited, is_target_subtree)
             container = find_child_by_tag(ext, ("sequence", "choice", "all"))
         else:
             container = find_child_by_tag(ct, ("sequence", "choice", "all"))
@@ -596,7 +600,9 @@ class XsdTreeBuilder:
                 next_is_target_subtree = True
 
             for _ in range(cnt):
-                parent.append(self._build_element(child, depth + 1, visited, next_is_target_subtree))
+                child_el = self._build_element(child, depth + 1, visited, next_is_target_subtree)
+                if child_el is not None:
+                    parent.append(child_el)
 
     def _append_attributes(self, parent, node, is_target_subtree):
         ct = find_child_by_tag(node, ("complexType",))
@@ -628,6 +634,9 @@ class XsdTreeBuilder:
             parent.set(name, val)
 
     def _merge(self, fragments):
+        if not fragments:
+            return ET.Element("Empty")
+
         if len(fragments) == 1:
             return fragments[0]
 
@@ -694,7 +703,8 @@ def add_element_to_xml_tree(ctx, root_xml, target_node):
                 # If target has required children, generate them
                 builder = XsdTreeBuilder(ctx, mode="required-only")
                 built = builder._build_element(curr_schema_node, depth=0, visited=set(), is_target_subtree=True)
-                child_xml = built
+                if built is not None:
+                    child_xml = built
             else:
                 # Intermediary container
                 pass

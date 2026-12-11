@@ -78,6 +78,27 @@ class TestLargeSchemaValidation(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNotNone(root_xml.find(".//BillOfLadingNumber"))
 
+        # Test PackLevel and deep Commodity targets do not contain MaxDepth
+        target_comm = next(
+            el for el in ctx.schema_root.iter("{http://www.w3.org/2001/XMLSchema}element")
+            if el.get("name") == "Commodity" and "PackLevel" in ctx.get_xpath(el)
+        )
+        comm_xml, _ = builder.build_for_targets([target_comm])
+        self.assertNotIn("<MaxDepth>", comm_xml)
+        self.assertIn("<CommodityCodeQualifier>", comm_xml)
+        self.assertIn("<CommodityCode>", comm_xml)
+
+        target_pack = next(
+            el for el in ctx.schema_root.iter("{http://www.w3.org/2001/XMLSchema}element")
+            if el.get("name") == "PackLevel" and "OrderLevel" in ctx.get_xpath(el)
+        )
+        full_builder = xsd_gen.XsdTreeBuilder(ctx, mode="full")
+        pack_xml, _ = full_builder.build_for_targets([target_pack])
+        self.assertNotIn("<MaxDepth>", pack_xml)
+        self.assertIn("<PackLevel>", pack_xml)
+        self.assertIn("<Pack>", pack_xml)
+        self.assertIn("<PackLevelType>", pack_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

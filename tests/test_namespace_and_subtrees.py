@@ -178,6 +178,28 @@ class TestNamespaceAndSubtreeExpansion(unittest.TestCase):
         self.assertIn("<CommodityCode>P2512</CommodityCode>", xml_text)
         self.assertNotIn("<Invoices>\n  Sample", xml_text)
 
+    def test_deeply_nested_schema_no_maxdepth(self):
+        # Construct an XML schema nested 15 levels deep
+        layers = 15
+        schema_parts = ['<?xml version="1.0" encoding="utf-8"?><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">']
+        for i in range(layers):
+            schema_parts.append(f'<xs:element name="Level{i}"><xs:complexType><xs:sequence>')
+        schema_parts.append('<xs:element name="Leaf" type="xs:string"/>')
+        for i in range(layers):
+            schema_parts.append('</xs:sequence></xs:complexType></xs:element>')
+        schema_parts.append('</xs:schema>')
+        schema = "".join(schema_parts)
+
+        ctx = xsd_gen.XsdContext(schema)
+        leaf = next(el for el in ctx.schema_root.iter() if xsd_gen.tag(el) == "element" and el.get("name") == "Leaf")
+
+        builder = xsd_gen.XsdTreeBuilder(ctx, mode="required-only")
+        xml_text, _ = builder.build_for_targets([leaf])
+        self.assertNotIn("<MaxDepth>", xml_text)
+        self.assertIn("<Leaf>Sample</Leaf>", xml_text)
+        self.assertIn("<Level0>", xml_text)
+        self.assertIn(f"<Level{layers - 1}>", xml_text)
+
 
 if __name__ == "__main__":
     unittest.main()
