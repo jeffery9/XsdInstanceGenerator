@@ -80,6 +80,64 @@ def local(name):
     return name.split(":")[-1]
 
 
+def tag(node):
+    if node is None or not hasattr(node, "tag"):
+        return ""
+    if "}" in node.tag:
+        return node.tag.split("}")[-1]
+    return node.tag
+
+
+def find_child_by_tag(node, tags):
+    if node is None:
+        return None
+    for child in node:
+        if tag(child) in tags:
+            return child
+    return None
+
+
+def find_children_by_tag(node, tags):
+    if node is None:
+        return []
+    return [child for child in node if tag(child) in tags]
+
+
+def find_descendant_by_tag(node, tags):
+    if node is None:
+        return None
+    for el in node.iter():
+        if el is not node and tag(el) in tags:
+            return el
+    return None
+
+
+def find_descendants_by_tag(node, tags):
+    if node is None:
+        return []
+    return [el for el in node.iter() if el is not node and tag(el) in tags]
+
+
+def get_effective_children(ctx, container):
+    items = []
+    if container is None:
+        return items
+    for child in container:
+        t = tag(child)
+        if t == "element":
+            items.append(child)
+        elif t == "group":
+            ref = local(child.get("ref"))
+            if ref and ref in ctx.global_groups:
+                items.extend(get_effective_children(ctx, ctx.global_groups[ref]))
+        elif t == "choice":
+            choice_elems = get_effective_children(ctx, child)
+            items.append(("choice", choice_elems))
+        elif t in ("sequence", "all"):
+            items.extend(get_effective_children(ctx, child))
+    return items
+
+
 def find_first(node, paths, ns=None):
     if node is None:
         return None
@@ -88,14 +146,6 @@ def find_first(node, paths, ns=None):
         if found is not None:
             return found
     return None
-
-
-def tag(node):
-    if node is None or not hasattr(node, "tag"):
-        return ""
-    if "}" in node.tag:
-        return node.tag.split("}")[-1]
-    return node.tag
 
 
 # ============================================================
@@ -157,7 +207,7 @@ class XsdContext:
         # Replace comments with space padding to maintain character offsets
         clean_content = re.sub(r'<!--.*?-->', lambda m: ' ' * len(m.group(0)), self.content, flags=re.S)
         pattern = re.compile(
-            r'<(?:xsd:|xs:)?(element|complexType|simpleType|attribute|enumeration)\b',
+            r'<(?:[a-zA-Z0-9_-]+:)?(element|complexType|simpleType|attribute|enumeration)\b',
             re.I
         )
         matches = list(pattern.finditer(clean_content))
@@ -247,7 +297,7 @@ class XsdContext:
         if ref_name and ref_name in self.global_elements:
             element_node = self.global_elements[ref_name]
 
-        ct = find_first(element_node, ["./xsd:complexType", "./xs:complexType"], NS)
+        ct = find_child_by_tag(element_node, ("complexType",))
         t_ref = local(element_node.get("type"))
         if ct is None and t_ref and t_ref in self.global_types:
             tn = self.global_types[t_ref]
@@ -256,44 +306,48 @@ class XsdContext:
         if ct is None:
             return []
 
-        seq = ct.find(".//{http://www.w3.org/2001/XMLSchema}sequence")
-        if seq is None:
-            seq = ct.find(".//{http://www.w3.org/2001/XMLSchema}choice")
+        seq = find_descendant_by_tag(ct, ("sequence", "choice", "all"))
         if seq is None:
             return []
 
         order = []
-        for c in seq:
-            if tag(c) == "element":
-                name = c.get("name") or local(c.get("ref"))
-                if name and name not in order:
-                    order.append(name)
+        effective = get_effective_children(self, seq)
+        for item in effective:
+            if isinstance(item, tuple) and item[0] == "choice":
+                choices = item[1]
+            else:
+                choices = [item]
+            for c in choices:
+                if tag(c) == "element":
+                    name = c.get("name") or local(c.get("ref"))
+                    if name and name not in order:
+                        order.append(name)
         return order
 
     def get_sample_value(self, el):
         # 1. Appinfo example (highest authority in SPS Commerce RSX)
-        for app in el.iter("{http://www.w3.org/2001/XMLSchema}appinfo"):
+        for app in find_descendants_by_tag(el, ("appinfo",)):
             for ex in app:
-                if "example" in ex.tag.lower() and ex.text:
+                if "example" in tag(ex).lower() and ex.text:
                     return ex.text.strip()
 
         # 2. Enumeration in local element or simpleType
-        enums = el.findall(".//{http://www.w3.org/2001/XMLSchema}enumeration")
+        enums = find_descendants_by_tag(el, ("enumeration",))
         if len(enums) > 0:
             return enums[0].get("value", "Sample")
 
         # 3. Restriction base or type attribute
-        r = el.find(".//{http://www.w3.org/2001/XMLSchema}restriction")
+        r = find_descendant_by_tag(el, ("restriction",))
         base = local(r.get("base")) if r is not None else None
         if not base:
             base = local(el.get("type"))
 
         if base and base in self.global_types:
             tn = self.global_types[base]
-            g_enums = tn.findall(".//{http://www.w3.org/2001/XMLSchema}enumeration")
+            g_enums = find_descendants_by_tag(tn, ("enumeration",))
             if len(g_enums) > 0:
                 return g_enums[0].get("value", "Sample")
-            r2 = tn.find(".//{http://www.w3.org/2001/XMLSchema}restriction")
+            r2 = find_descendant_by_tag(tn, ("restriction",))
             if r2 is not None:
                 base = local(r2.get("base")) or base
 
@@ -320,7 +374,7 @@ class XsdContext:
                 return val
 
         if r is not None:
-            max_len = r.find("{http://www.w3.org/2001/XMLSchema}maxLength")
+            max_len = find_descendant_by_tag(r, ("maxLength",))
             if max_len is not None:
                 ml = int(max_len.get("value"))
                 val = "Sample"
@@ -454,12 +508,16 @@ class XsdTreeBuilder:
 
         self._append_attributes(el, node, is_target_subtree)
 
-        ct = find_first(node, ["./xsd:complexType", "./xs:complexType"], NS)
+        ct = find_child_by_tag(node, ("complexType",))
         if ct is not None:
+            sc = find_child_by_tag(ct, ("simpleContent",))
+            if sc is not None:
+                el.text = self.ctx.get_sample_value(node)
+                return el
             self._process_complex(el, ct, depth + 1, visited, is_target_subtree)
             return el
 
-        st = find_first(node, ["./xsd:simpleType", "./xs:simpleType"], NS)
+        st = find_child_by_tag(node, ("simpleType",))
         if st is not None:
             el.text = self.ctx.get_sample_value(node)
             return el
@@ -473,6 +531,10 @@ class XsdTreeBuilder:
                     if key in visited:
                         el.text = "recursive"
                         return el
+                    sc = find_child_by_tag(type_node, ("simpleContent",))
+                    if sc is not None:
+                        el.text = self.ctx.get_sample_value(node)
+                        return el
                     self._process_complex(el, type_node, depth + 1, visited | {key}, is_target_subtree)
                     return el
 
@@ -480,39 +542,34 @@ class XsdTreeBuilder:
         return el
 
     def _process_complex(self, parent, ct, depth, visited, is_target_subtree):
-        ext = find_first(ct, [".//xsd:extension", ".//xs:extension"], NS)
+        ext = find_descendant_by_tag(ct, ("extension",))
         if ext is not None:
             base = local(ext.get("base"))
             if base in self.ctx.global_types:
                 self._process_complex(parent, self.ctx.global_types[base], depth + 1, visited, is_target_subtree)
-            container = find_first(
-                ext,
-                ["./xsd:sequence", "./xs:sequence", "./xsd:choice", "./xs:choice", "./xsd:all", "./xs:all"],
-                NS
-            )
+            container = find_child_by_tag(ext, ("sequence", "choice", "all"))
         else:
-            container = find_first(
-                ct,
-                ["./xsd:sequence", "./xs:sequence", "./xsd:choice", "./xs:choice", "./xsd:all", "./xs:all"],
-                NS
-            )
+            container = find_child_by_tag(ct, ("sequence", "choice", "all"))
+
+        if container is None:
+            container = find_descendant_by_tag(ct, ("sequence", "choice", "all"))
 
         if container is None:
             return
 
-        children = [x for x in container if tag(x) == "element"]
-        if not children:
+        items = get_effective_children(self.ctx, container)
+        if not items:
             return
 
-        if tag(container) == "choice":
-            active = None
-            for c in children:
-                if self._is_active(c):
-                    active = c
-                    break
-            children = [active or children[0]]
+        for item in items:
+            if isinstance(item, tuple) and item[0] == "choice":
+                choices = item[1]
+                if not choices:
+                    continue
+                child = next((c for c in choices if self._is_active(c)), choices[0])
+            else:
+                child = item
 
-        for child in children:
             min_occurs = int(child.get("minOccurs", "1"))
             is_active = self._is_active(child)
 
@@ -520,8 +577,10 @@ class XsdTreeBuilder:
                 if not is_active:
                     continue
             elif self.mode in ("required-only", "fragment"):
-                if not is_active and min_occurs == 0:
-                    continue
+                if not is_active:
+                    # Inside the target's subtree, generate the direct fields so target is not an empty shell
+                    if not is_target_subtree and min_occurs == 0:
+                        continue
 
             max_occurs = child.get("maxOccurs", "1")
             if max_occurs == "unbounded":
@@ -530,11 +589,17 @@ class XsdTreeBuilder:
                 cnt = max(1, int(max_occurs))
             cnt = min(cnt, self.MAX_OCCURS)
 
+            # In required-only mode, only the target node itself expands all its direct fields;
+            # subsequent descendants only expand required fields to avoid runaway tree growth.
+            next_is_target_subtree = False
+            if self.mode == "full":
+                next_is_target_subtree = True
+
             for _ in range(cnt):
-                parent.append(self._build_element(child, depth + 1, visited, is_target_subtree))
+                parent.append(self._build_element(child, depth + 1, visited, next_is_target_subtree))
 
     def _append_attributes(self, parent, node, is_target_subtree):
-        ct = find_first(node, ["./xsd:complexType", "./xs:complexType"], NS)
+        ct = find_child_by_tag(node, ("complexType",))
         t_ref = local(node.get("type"))
         if ct is None and t_ref and t_ref in self.ctx.global_types:
             tn = self.ctx.global_types[t_ref]
@@ -544,7 +609,7 @@ class XsdTreeBuilder:
         if ct is None:
             return
 
-        attrs = ct.findall(".//xsd:attribute", NS) + ct.findall(".//xs:attribute", NS)
+        attrs = find_descendants_by_tag(ct, ("attribute",))
         for attr in attrs:
             name = attr.get("name") or local(attr.get("ref"))
             if not name:
@@ -553,7 +618,7 @@ class XsdTreeBuilder:
             is_attr_active = self._is_active(attr)
 
             if self.mode == "required-only":
-                if use != "required" and not is_attr_active:
+                if use != "required" and not is_attr_active and not is_target_subtree:
                     continue
             elif self.mode == "path":
                 if not is_attr_active:
